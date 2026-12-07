@@ -21,17 +21,32 @@ EXTERNAL_SERVICES = ("tiro", "clova")
 ROOT = Path(__file__).parent
 
 
-def find_samples(data_dir: Path) -> list[tuple[Path, str]]:
-    samples = []
+def find_samples(data_dir: Path) -> list[tuple[Path, str | None]]:
+    """Audio files with their reference text (None if missing: speed only, no CER)."""
+    samples: list[tuple[Path, str | None]] = []
     for audio in sorted(data_dir.iterdir()):
         if audio.suffix.lower() not in AUDIO_EXTS:
             continue
         ref = audio.with_suffix(".txt")
-        if not ref.exists():
-            print(f"[skip] no reference text for {audio.name}", file=sys.stderr)
-            continue
-        samples.append((audio, ref.read_text(encoding="utf-8")))
+        if ref.exists():
+            samples.append((audio, ref.read_text(encoding="utf-8")))
+        else:
+            print(f"[warn] no reference text for {audio.name}: measuring speed only", file=sys.stderr)
+            samples.append((audio, None))
     return samples
+
+
+def add_nvidia_dll_dirs() -> None:
+    """On Windows, expose CUDA DLLs from pip packages (nvidia-cublas-cu12, nvidia-cudnn-cu12)."""
+    if sys.platform != "win32":
+        return
+    import os
+    import site
+
+    for sp in site.getsitepackages():
+        for bin_dir in Path(sp).glob("nvidia/*/bin"):
+            os.add_dll_directory(str(bin_dir))
+            os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
 
 
 def resolve_device(device: str) -> str:
@@ -61,8 +76,10 @@ def resolve_compute_type(device: str, compute_type: str) -> str:
     return "int8"
 
 
-def external_rows(audio: Path, ref: str) -> list[dict]:
-    rows = []
+def external_rows(audio: Path, ref: str | None) -> list[dict]:
+    rows: list[dict] = []
+    if ref is None:
+        return rows
     for service in EXTERNAL_SERVICES:
         hyp_file = audio.with_name(f"{audio.stem}.{service}.txt")
         if hyp_file.exists():
@@ -106,6 +123,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"No samples in {args.data}. See bench/README.md.", file=sys.stderr)
         return 1
 
+    add_nvidia_dll_dirs()
     device = resolve_device(args.device)
     compute_type = resolve_compute_type(device, args.compute_type)
     prompt = args.prompt.read_text(encoding="utf-8").strip() if args.prompt else None
@@ -141,9 +159,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[fail] {model_name} / {audio.name}: {e}", file=sys.stderr)
                 continue
             proc_s = time.perf_counter() - t1
-            score = cer(ref, hyp)
+            score = cer(ref, hyp) if ref is not None else None
             rtf = proc_s / info.duration if info.duration else float("nan")
-            print(f"  {audio.name}: CER={score:.3f}  RTF={rtf:.2f}  ({proc_s:.1f}s / {info.duration:.1f}s)")
+            cer_str = f"{score:.3f}" if score is not None else "n/a"
+            print(f"  {audio.name}: CER={cer_str}  RTF={rtf:.2f}  ({proc_s:.1f}s / {info.duration:.1f}s)")
 
             hyp_dir = args.out / "transcripts"
             hyp_dir.mkdir(parents=True, exist_ok=True)
@@ -160,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
                     "load_s": round(load_s, 1),
                     "proc_s": round(proc_s, 1),
                     "rtf": round(rtf, 3),
-                    "cer": round(score, 4),
+                    "cer": round(score, 4) if score is not None else "",
                 }
             )
 

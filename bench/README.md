@@ -20,10 +20,14 @@ bench/data/
 - 휴대폰 녹음 / PC 마이크 녹음
 - (선택) 외국어 섞인 대화
 
+정답 텍스트가 없으면 오류율(CER) 없이 속도만 측정하고, 인식 결과는 `bench/results/transcripts/`에 저장된다.
+이 결과를 고쳐서 정답 텍스트로 쓰면 편하다.
+
 ## STT 벤치마크 실행
 
 ```powershell
-uv sync --extra stt
+uv sync --extra stt --extra cuda      # NVIDIA GPU 사용 시 cuda 포함
+$env:HF_HOME = "D:\huggingface"        # (선택) 모델 저장 위치. large-v3는 약 3GB
 uv run python -m bench.stt_bench --models small large-v3-turbo large-v3 --device auto
 ```
 
