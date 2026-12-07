@@ -12,7 +12,7 @@ bench/data/*
 !bench/data/.gitkeep
 bench/results/*
 !bench/results/.gitkeep
-data/
+/data/
 *.wav
 *.mp3
 *.m4a
