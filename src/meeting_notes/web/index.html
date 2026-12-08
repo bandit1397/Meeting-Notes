@@ -24,6 +24,17 @@
           <option>2</option><option>3</option><option>4</option><option>5</option><option>6</option>
         </select>
       </label>
+      <div class="two">
+        <label>음성 언어
+          <select id="language">
+            <option value="ko">한국어</option>
+            <option value="auto">자동 감지 (다국어)</option>
+          </select>
+        </label>
+        <label>번역
+          <select id="translate" class="langsel"><option value="">번역 안 함</option></select>
+        </label>
+      </div>
       <div class="row">
         <button id="rec" class="primary">● 녹음 시작</button>
         <span id="rectime" class="muted"></span>

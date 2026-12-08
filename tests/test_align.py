@@ -35,3 +35,31 @@ def test_drop_minor_speakers_and_relabel():
     fixed = drop_minor_speakers(turns)
     assert [t[2] for t in fixed] == [5, 5, 7]
     assert [t.speaker for t in relabel(fixed)] == ["SPEAKER_00", "SPEAKER_00", "SPEAKER_01"]
+
+
+def test_guess_lang():
+    from meeting_notes.engines.nllb_translator import guess_lang
+
+    assert guess_lang("안녕하세요 report") == "ko"
+    assert guess_lang("会議は午後3時に始まります") == "ja"
+    assert guess_lang("会议将于下午三点开始") == "zh"
+    assert guess_lang("Hello everyone", "ko") == "en"
+    assert guess_lang("Hola a todos", "es") == "es"
+    assert guess_lang("12:30", "ko") == "ko"
+
+
+def test_split_sentences():
+    from meeting_notes.engines.nllb_translator import split_sentences
+
+    assert split_sentences("안녕하세요. 반갑습니다! 네?") == ["안녕하세요.", "반갑습니다!", "네?"]
+    assert split_sentences("会議です。始めます。") == ["会議です。", "始めます。"]
+    assert split_sentences("no end") == ["no end"]
+
+
+def test_assign_keeps_languages_apart():
+    segs = [
+        TranscriptSegment(0, 2, "Hello", words=[Word(0, 2, " Hello")], language="en"),
+        TranscriptSegment(2.2, 4, "안녕하세요", words=[Word(2.2, 4, " 안녕하세요")], language="ko"),
+    ]
+    out = assign_speakers(Transcript(segs), [SpeakerTurn(0, 10, "A")])
+    assert [(u.text, u.language) for u in out] == [("Hello", "en"), ("안녕하세요", "ko")]

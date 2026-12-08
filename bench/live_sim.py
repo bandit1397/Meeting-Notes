@@ -19,12 +19,13 @@ import websockets
 from meeting_notes.audio import load_audio
 
 
-async def run(path: str, url: str, speed: float) -> None:
+async def run(path: str, url: str, speed: float, language: str, translate_to: str) -> None:
     pcm = (np.clip(load_audio(path), -1, 1) * 32767).astype("<i2")
     lags: list[float] = []
     partials = 0
     async with websockets.connect(url, max_size=None) as ws:
-        await ws.send(json.dumps({"type": "start", "title": "live_sim", "num_speakers": 0}))
+        await ws.send(json.dumps({"type": "start", "title": "live_sim", "num_speakers": 0,
+                                  "language": language, "translate_to": translate_to}))
         while True:
             ev = json.loads(await ws.recv())
             if ev["type"] == "error":
@@ -49,7 +50,10 @@ async def run(path: str, url: str, speed: float) -> None:
             elif ev["type"] == "final":
                 lag = (time.time() - t0) * speed - ev["end"]
                 lags.append(lag)
-                print(f"{ev['start']:6.1f}-{ev['end']:6.1f}  lag {lag:4.1f}s  {ev['text']}")
+                print(f"{ev['start']:6.1f}-{ev['end']:6.1f}  lag {lag:4.1f}s  [{ev.get('lang')}] {ev['text']}")
+            elif ev["type"] == "translation":
+                lag = (time.time() - t0) * speed - ev["start"]
+                print(f"{'':13}  → {ev['lang']}: {ev['text']}")
             elif ev["type"] == "saved":
                 print(f"saved as meeting {ev['id']}")
                 break
@@ -63,8 +67,10 @@ def main() -> None:
     p.add_argument("audio")
     p.add_argument("--url", default="ws://localhost:8000/ws/live")
     p.add_argument("--speed", type=float, default=1.0)
+    p.add_argument("--language", default="ko", help="ko | auto")
+    p.add_argument("--translate", default="", help="target language, e.g. en")
     a = p.parse_args()
-    asyncio.run(run(a.audio, a.url, a.speed))
+    asyncio.run(run(a.audio, a.url, a.speed, a.language, a.translate))
 
 
 if __name__ == "__main__":

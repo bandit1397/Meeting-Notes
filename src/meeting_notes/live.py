@@ -65,7 +65,7 @@ class LiveTranscriber:
         self,
         model: LiveModel,
         wav_path: Path,
-        language: str = "ko",
+        language: str | None = "ko",  # None → detect per utterance
         prompt: str | None = None,
         pause_s: float = 0.5,
         max_utterance_s: float = 8.0,
@@ -118,7 +118,7 @@ class LiveTranscriber:
         self._partial_at = 0
         self._last_partial = ""
 
-    def _transcribe(self, audio: np.ndarray) -> str:
+    def _transcribe(self, audio: np.ndarray) -> tuple[str, str | None]:
         with self.model.infer_lock:
             t = self.stt.transcribe(
                 audio,
@@ -128,7 +128,7 @@ class LiveTranscriber:
                 beam_size=1,
                 vad_filter=False,
             )
-        return t.text.strip()
+        return t.text.strip(), t.language
 
     def step(self, flush: bool = False) -> list[dict]:
         """Process pending audio; return caption events."""
@@ -163,11 +163,12 @@ class LiveTranscriber:
             pause = self.pause_s
         if flush or pause >= self.pause_s or length >= self.max_utt:
             t0 = time.perf_counter()
-            text = self._transcribe(audio[first:last_end])
+            text, lang = self._transcribe(audio[first:last_end])
             self._drop(last_end)
             if text:
                 ev = {
                     "type": "final",
+                    "lang": lang,
                     "start": round((offset + first) / SAMPLE_RATE, 2),
                     "end": round((offset + last_end) / SAMPLE_RATE, 2),
                     "text": text,
@@ -178,7 +179,7 @@ class LiveTranscriber:
             events.append({"type": "partial", "text": ""})
         elif n - self._partial_at >= SAMPLE_RATE * self.partial_every:
             self._partial_at = n
-            text = self._transcribe(audio[first:])
+            text, _ = self._transcribe(audio[first:])
             if text and text != self._last_partial:
                 self._last_partial = text
                 events.append({"type": "partial", "text": text})

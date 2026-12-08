@@ -9,6 +9,21 @@ const ts = (sec) => {
 };
 const STATUS = { queued: "대기", transcribing: "음성 인식 중", diarizing: "화자 분리 중", done: "완료", error: "오류" };
 
+const LANG_NAMES = {
+  ko: "한국어", en: "영어", ja: "일본어", zh: "중국어", vi: "베트남어", th: "태국어", ru: "러시아어",
+  es: "스페인어", fr: "프랑스어", de: "독일어", id: "인도네시아어", tl: "필리핀어(타갈로그)", uz: "우즈베크어",
+  mn: "몽골어", ne: "네팔어", km: "크메르어", ar: "아랍어", hi: "힌디어", pt: "포르투갈어", it: "이탈리아어",
+  ms: "말레이어", my: "미얀마어", kk: "카자흐어", uk: "우크라이나어", bn: "벵골어", si: "싱할라어",
+  ur: "우르두어", fa: "페르시아어", tr: "튀르키예어", lo: "라오어",
+};
+const LANG_ORDER = ["en", "ko", "ja", "zh", "vi", "th", "ru", "uz", "mn", "ne", "km", "id", "tl", "my"];
+const langName = (c) => LANG_NAMES[c] || c;
+function langOptions(langs, selected) {
+  const ordered = [...LANG_ORDER.filter((c) => langs.includes(c)), ...langs.filter((c) => !LANG_ORDER.includes(c)).sort((a, b) => langName(a).localeCompare(langName(b), "ko"))];
+  return ordered.map((c) => `<option value="${c}" ${c === selected ? "selected" : ""}>${esc(langName(c))}</option>`).join("");
+}
+window.languages = [];
+
 let current = null;   // selected meeting id
 let pollTimer = null;
 
@@ -29,6 +44,8 @@ async function loadStatus() {
     const s = await api("/api/status");
     $("#sys").textContent = `자막: ${s.live_model} · 최종: ${s.stt_model} · 화자 분리: ${s.diarization ? "사용" : "모델 없음"} · 요약(Ollama): ${s.ollama ? s.llm_model : "미설치"}`;
     window.ollamaReady = s.ollama;
+    window.languages = s.languages || [];
+    $("#translate").insertAdjacentHTML("beforeend", langOptions(window.languages));
   } catch { $("#sys").textContent = "서버 연결 실패"; }
 }
 
@@ -103,19 +120,25 @@ async function render(full) {
     $("#del").onclick = () => del(m.id);
     return;
   }
-  if (m.summarizing) schedulePoll();
+  if (m.summarizing || m.translating) schedulePoll();
   // Keep audio element (and playback position) when only the summary changed
-  if (!full && det.dataset.id == m.id) { renderSummary(m); return; }
+  if (!full && det.dataset.id == m.id && det.dataset.tr === trKey(m)) { renderSummary(m); return; }
 
   const labels = Object.keys(m.speakers).sort();
+  const trLang = $("#trlang")?.value || m.translating || m.translate_to || Object.keys(m.translations)[0] || "en";
+  const tr = m.translations[trLang] || {};
+  const keepTime = !full && det.dataset.id == m.id ? $("#player")?.currentTime : 0;
   det.dataset.id = m.id;
+  det.dataset.tr = trKey(m);
   det.innerHTML = `
     <input class="dtitle" id="dtitle" value="${esc(m.title)}">
     <div class="muted">${esc(m.created_at.replace("T", " "))} · ${ts(m.duration_s)} · ${esc(m.stt_model || "")}</div>
     <audio id="player" controls preload="metadata" src="/api/meetings/${m.id}/audio"></audio>
     <div class="toolbar">
       <button id="sum" class="primary">AI 요약</button>
-      <a href="/api/meetings/${m.id}/export.md"><button>Markdown 내보내기</button></a>
+      <select id="trlang">${langOptions(window.languages, trLang)}</select>
+      <button id="trbtn" ${m.translating ? "disabled" : ""}>${m.translating ? "번역 중…" : "번역"}</button>
+      <a id="export" href="/api/meetings/${m.id}/export.md?lang=${trLang}"><button>Markdown 내보내기</button></a>
       <button id="del" class="danger">삭제</button>
     </div>
     <div id="summary"></div>
@@ -129,11 +152,18 @@ async function render(full) {
         <div>
           <div class="who" data-label="${esc(s.speaker)}" style="color:${speakerColor(s.speaker, labels)}">${esc(m.speakers[s.speaker] || s.speaker)}</div>
           <div class="txt" contenteditable="true" data-id="${s.id}">${esc(s.text)}</div>
+          ${tr[s.id] ? `<div class="tr">${esc(tr[s.id])}</div>` : ""}
         </div>
       </div>`).join("") || `<p class="muted">인식된 발화가 없습니다.</p>`}</div>`;
 
   renderSummary(m);
   const player = $("#player");
+  if (keepTime) player.currentTime = keepTime;
+  $("#trlang").onchange = () => render(true);
+  $("#trbtn").onclick = async () => {
+    try { await api(`/api/meetings/${m.id}/translate`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: $("#trlang").value }) }); render(true); }
+    catch (e) { alertBox(e.message); }
+  };
   $("#dtitle").onchange = async (e) => { await patch(`/api/meetings/${m.id}`, { title: e.target.value }); loadList(); };
   $("#del").onclick = () => del(m.id);
   $("#sum").onclick = summarize;
@@ -158,6 +188,8 @@ async function render(full) {
     segEls.forEach((s) => s.classList.toggle("playing", t >= s.dataset.start && t < s.dataset.end));
   };
 }
+
+const trKey = (m) => `${m.translating || ""}|${Object.entries(m.translations).map(([k, v]) => k + Object.keys(v).length).join(",")}`;
 
 function renderSummary(m) {
   const box = $("#summary"), btn = $("#sum");
@@ -201,6 +233,8 @@ async function upload(blob, filename) {
   fd.append("file", blob, filename);
   fd.append("title", $("#title").value);
   fd.append("num_speakers", $("#speakers").value);
+  fd.append("language", $("#language").value);
+  fd.append("translate_to", $("#translate").value);
   $("#upmsg").textContent = "업로드 중…";
   try {
     const { id } = await api("/api/meetings", { method: "POST", body: fd });
@@ -246,7 +280,9 @@ function addCaption(ev) {
   if (!box) return;
   const div = document.createElement("div");
   div.className = "seg";
-  div.innerHTML = `<div class="ts">${ts(ev.start)}</div><div class="txt">${esc(ev.text)}</div>`;
+  div.dataset.start = ev.start;
+  const lang = ev.lang && ev.lang !== $("#language").value ? ` <span class="muted">[${esc(langName(ev.lang))}]</span>` : "";
+  div.innerHTML = `<div class="ts">${ts(ev.start)}</div><div><div class="txt">${esc(ev.text)}${lang}</div></div>`;
   box.appendChild(div);
   div.scrollIntoView({ block: "end", behavior: "smooth" });
 }
@@ -280,7 +316,10 @@ async function startLive() {
     const lt = $("#livetime"); if (lt) lt.textContent = t;
   }, 500);
 
-  ws.onopen = () => ws.send(JSON.stringify({ type: "start", title: $("#title").value, num_speakers: Number($("#speakers").value) }));
+  ws.onopen = () => ws.send(JSON.stringify({
+    type: "start", title: $("#title").value, num_speakers: Number($("#speakers").value),
+    language: $("#language").value, translate_to: $("#translate").value,
+  }));
   ws.onmessage = async (msg) => {
     const ev = JSON.parse(msg.data);
     const st = $("#livestatus");
@@ -290,6 +329,10 @@ async function startLive() {
       await startAudio();
     } else if (ev.type === "partial") { const p = $("#partial"); if (p) p.textContent = ev.text; }
     else if (ev.type === "final") addCaption(ev);
+    else if (ev.type === "translation") {
+      const seg = [...document.querySelectorAll("#captions .seg")].find((d) => Number(d.dataset.start) === ev.start);
+      if (seg) { seg.lastElementChild.insertAdjacentHTML("beforeend", `<div class="tr">${esc(ev.text)}</div>`); seg.scrollIntoView({ block: "end" }); }
+    }
     else if (ev.type === "error") { if (st) st.textContent = ev.text; stopAudio(); }
     else if (ev.type === "saved") {
       $("#title").value = "";

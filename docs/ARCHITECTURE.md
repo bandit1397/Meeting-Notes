@@ -39,7 +39,7 @@
 | `VAD` | Silero VAD | — |
 | `STTEngine` | faster-whisper (large-v3 / large-v3-turbo) | 한국어 파인튜닝 Whisper |
 | `Diarizer` | pyannote community-1 | NVIDIA Streaming Sortformer (실시간, GPU) |
-| `Translator` | NLLB-200 distilled 600M (CTranslate2 int8) | LLM 번역 |
+| `Translator` | NLLB-200 distilled 600M (CTranslate2 int8, CPU) | NLLB 1.3B (`MN_TRANSLATION_MODEL`), LLM 번역 |
 | `Summarizer` | Ollama + Qwen3 (4B / 8B) | 사용자 선택 시 외부 LLM |
 | `TTSEngine` | Piper | — |
 

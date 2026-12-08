@@ -37,9 +37,11 @@ class Settings:
     )
     diar_threshold: float = field(default_factory=lambda: float(_env("DIAR_THRESHOLD", "0.5")))
 
+    # NLLB-200 converted for CTranslate2. Larger/better: OpenNMT/nllb-200-distilled-1.3B-ct2-int8
     translation_model: str = field(
-        default_factory=lambda: _env("TRANSLATION_MODEL", "facebook/nllb-200-distilled-600M")
+        default_factory=lambda: _env("TRANSLATION_MODEL", "JustFrederik/nllb-200-distilled-600M-ct2-int8")
     )
+    translation_device: str = field(default_factory=lambda: _env("TRANSLATION_DEVICE", "cpu"))
     llm_model: str = field(default_factory=lambda: _env("LLM_MODEL", "qwen3:4b"))
     ollama_url: str = field(default_factory=lambda: _env("OLLAMA_URL", "http://127.0.0.1:11434"))
 

@@ -55,6 +55,7 @@ class FasterWhisperSTT:
         beam_size: int = 5,
         vad_filter: bool = True,
     ) -> Transcript:
+        """language=None → auto-detect (per segment for long audio)."""
         src = str(audio) if isinstance(audio, Path) else np.asarray(audio, dtype=np.float32)
         segments, info = self._model.transcribe(
             src,
@@ -64,6 +65,7 @@ class FasterWhisperSTT:
             initial_prompt=prompt,
             word_timestamps=word_timestamps,
             beam_size=beam_size,
+            multilingual=language is None,
         )
         out: list[TranscriptSegment] = []
         for s in segments:  # generator: decoding happens while iterating
@@ -72,3 +74,59 @@ class FasterWhisperSTT:
             if on_progress and info.duration:
                 on_progress(min(s.end / info.duration, 1.0))
         return Transcript(out, language=info.language, duration=info.duration)
+
+    def transcribe_multilingual(
+        self,
+        audio: Sequence[float],
+        prompt: str | None = None,
+        on_progress: Callable[[float], None] | None = None,
+        min_confidence: float = 0.5,
+        max_span_s: float = 28.0,
+    ) -> Transcript:
+        """Mixed-language audio. Whisper picks one language per 30 s window and drops the rest, so:
+        1) detect the language of each pause-delimited speech region,
+        2) group consecutive same-language regions into spans (≤ max_span_s) to keep context,
+        3) transcribe each span with its language forced."""
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+        sr = 16_000
+        audio = np.asarray(audio, dtype=np.float32)
+        duration = len(audio) / sr
+        regions = get_speech_timestamps(audio, VadOptions(min_silence_duration_ms=500, speech_pad_ms=200))
+
+        # 1) language per region; unclear short regions ("네", "OK") inherit the previous language
+        labeled: list[tuple[int, int, str]] = []
+        prev: str | None = None
+        for r in regions:
+            lang, prob, _ = self._model.detect_language(audio[r["start"] : r["end"]])
+            if prob < min_confidence and prev:
+                lang = prev
+            labeled.append((r["start"], r["end"], lang))
+            prev = lang
+
+        # 2) spans of consecutive same-language regions
+        spans: list[list] = []
+        for a, b, lang in labeled:
+            if spans and spans[-1][2] == lang and (b - spans[-1][0]) / sr <= max_span_s:
+                spans[-1][1] = b
+            else:
+                spans.append([a, b, lang])
+
+        # 3) transcribe each span in its language
+        out: list[TranscriptSegment] = []
+        for a, b, lang in spans:
+            offset = a / sr
+            segments, _ = self._model.transcribe(
+                audio[a:b], language=lang, vad_filter=True, condition_on_previous_text=False,
+                initial_prompt=prompt, word_timestamps=True, beam_size=5,
+            )
+            for seg in segments:
+                if not seg.text.strip():
+                    continue
+                words = [Word(w.start + offset, w.end + offset, w.word, w.probability) for w in (seg.words or [])]
+                out.append(TranscriptSegment(seg.start + offset, seg.end + offset, seg.text.strip(), words, language=lang))
+            if on_progress and duration:
+                on_progress(min(b / sr / duration, 1.0))
+        langs = [x.language for x in out if x.language]
+        main = max(set(langs), key=langs.count) if langs else None
+        return Transcript(out, language=main, duration=duration)

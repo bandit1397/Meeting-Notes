@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 from .config import get_settings
 from .db import DB
+from .engines.nllb_translator import NLLB_CODES, NllbTranslator, guess_lang
 from .engines.ollama_summarizer import OllamaSummarizer, OllamaUnavailable
 from .live import LiveModel, LiveTranscriber
 from .pipeline import Processor, fmt_ts, transcript_text
@@ -30,6 +31,7 @@ settings = get_settings()
 db = DB(settings.data_dir / "meetings.db")
 audio_dir = settings.data_dir / "audio"
 summarizer = OllamaSummarizer(settings.llm_model, settings.ollama_url)
+translator = NllbTranslator(settings.translation_model, settings.translation_device)
 processor: Processor | None = None
 live_model = LiveModel(settings.live_stt_model, settings.live_device)
 _summarizing: set[int] = set()
@@ -39,7 +41,7 @@ _summarizing: set[int] = set()
 async def lifespan(app: FastAPI):
     global processor
     audio_dir.mkdir(parents=True, exist_ok=True)
-    processor = Processor(settings, db)
+    processor = Processor(settings, db, translator)
     processor.requeue_unfinished()
     yield
 
@@ -69,7 +71,20 @@ def status() -> dict:
         "ollama": summarizer.available(),
         "llm_model": settings.llm_model,
         "diarization": settings.model_path(settings.diar_segmentation_model).exists(),
+        "translation_model": settings.translation_model,
+        "languages": sorted(NLLB_CODES),
     }
+
+
+def _lang_param(value: str, allow_auto: bool = False) -> str | None:
+    value = (value or "").strip()
+    if not value:
+        return None
+    if value == "auto" and allow_auto:
+        return value
+    if value not in NLLB_CODES:
+        raise HTTPException(400, f"지원하지 않는 언어: {value}")
+    return value
 
 
 @app.get("/api/meetings")
@@ -82,6 +97,8 @@ async def create_meeting(
     file: UploadFile = File(...),
     title: str = Form(""),
     num_speakers: int = Form(0),
+    language: str = Form(""),
+    translate_to: str = Form(""),
 ) -> dict:
     suffix = Path(file.filename or "audio.webm").suffix.lower() or ".webm"
     if not re.fullmatch(r"\.[a-z0-9]{1,5}", suffix):
@@ -91,7 +108,9 @@ async def create_meeting(
     with dest.open("wb") as f:
         shutil.copyfileobj(file.file, f)
     title = title.strip() or Path(file.filename or "회의").stem or "회의"
-    mid = db.create_meeting(title, str(dest), num_speakers or None)
+    mid = db.create_meeting(
+        title, str(dest), num_speakers or None, _lang_param(language, True), _lang_param(translate_to)
+    )
     assert processor is not None
     processor.submit(mid)
     return {"id": mid}
@@ -104,7 +123,25 @@ def get_meeting(mid: int) -> dict:
     m["segments"] = db.segments(mid)
     m["speakers"] = db.speakers(mid)
     m["summarizing"] = mid in _summarizing
+    m["translations"] = db.translations(mid)
+    m["translating"] = processor.translating.get(mid) if processor else None
     return m
+
+
+class TranslateBody(BaseModel):
+    target: str
+
+
+@app.post("/api/meetings/{mid}/translate")
+def translate_meeting(mid: int, body: TranslateBody) -> dict:
+    m = _meeting_or_404(mid)
+    if m["status"] != "done":
+        raise HTTPException(409, "녹취록 처리가 끝난 뒤 번역할 수 있습니다")
+    target = _lang_param(body.target)
+    assert processor is not None and target
+    if processor.translating.get(mid) != target:
+        processor.submit_translation(mid, target)
+    return {"ok": True}
 
 
 @app.delete("/api/meetings/{mid}")
@@ -183,9 +220,10 @@ def summarize(mid: int) -> dict:
 
 
 @app.get("/api/meetings/{mid}/export.md", response_class=PlainTextResponse)
-def export_md(mid: int) -> PlainTextResponse:
+def export_md(mid: int, lang: str = "") -> PlainTextResponse:
     m = _meeting_or_404(mid)
     names = db.speakers(mid)
+    tr = db.translations(mid).get(lang, {}) if lang else {}
     lines = [f"# {m['title']}", "", f"- 일시: {m['created_at']}"]
     if m["duration_s"]:
         lines.append(f"- 길이: {fmt_ts(m['duration_s'])}")
@@ -196,6 +234,8 @@ def export_md(mid: int) -> PlainTextResponse:
     lines += ["", "## 녹취록", ""]
     for s in db.segments(mid):
         lines.append(f"**[{fmt_ts(s['start_s'])}] {names.get(s['speaker'], s['speaker'])}**: {s['text']}  ")
+        if s["id"] in tr:
+            lines.append(f"  ↳ _{tr[s['id']]}_  ")
     filename = re.sub(r'[\\/:*?"<>|]', "_", m["title"]) + ".md"
     return PlainTextResponse(
         "\n".join(lines) + "\n",
@@ -222,14 +262,24 @@ async def live(ws: WebSocket) -> None:
         return
     title = str(start.get("title") or "").strip() or f"실시간 회의 {datetime.now():%m-%d %H:%M}"
     num_speakers = int(start.get("num_speakers") or 0) or None
+    try:
+        language = _lang_param(str(start.get("language") or settings.language), True)
+        translate_to = _lang_param(str(start.get("translate_to") or ""))
+    except HTTPException as e:
+        await ws.send_json({"type": "error", "text": e.detail})
+        await ws.close()
+        return
+    stt_lang = None if language == "auto" else language
     wav = audio_dir / f"{datetime.now():%Y%m%d_%H%M%S}_live.wav"
 
     await ws.send_json({"type": "status", "text": "자막 모델 준비 중…"})
     assert processor is not None
     try:
         tr = await loop.run_in_executor(
-            None, lambda: LiveTranscriber(live_model, wav, settings.language, processor._glossary())
+            None, lambda: LiveTranscriber(live_model, wav, stt_lang, processor._glossary())
         )
+        if translate_to:
+            await loop.run_in_executor(None, translator._load)
     except Exception as e:
         log.exception("live start failed")
         await ws.send_json({"type": "error", "text": f"자막 모델을 불러오지 못했습니다: {e}"})
@@ -260,16 +310,39 @@ async def live(ws: WebSocket) -> None:
             except Exception:
                 return
 
+    pending: set[asyncio.Task] = set()
+
+    async def translate_final(ev: dict) -> None:
+        src = guess_lang(ev["text"], ev.get("lang") or stt_lang) or stt_lang or "ko"
+        if not translate_to or src == translate_to or src not in NLLB_CODES:
+            return
+        try:
+            text = (await loop.run_in_executor(None, translator.translate, [ev["text"]], src, translate_to))[0]
+        except Exception as e:
+            log.warning("live translation failed: %s", e)
+            return
+        await send([{"type": "translation", "start": ev["start"], "lang": translate_to, "text": text}])
+
+    async def emit(events: list[dict]) -> None:
+        await send(events)
+        for ev in events:
+            if ev["type"] == "final" and translate_to:
+                t = asyncio.create_task(translate_final(ev))
+                pending.add(t)
+                t.add_done_callback(pending.discard)
+
     recv_task = asyncio.create_task(receiver())
     try:
         while not stopping.is_set():
             events = await loop.run_in_executor(None, tr.step)
-            await send(events)
+            await emit(events)
             try:
                 await asyncio.wait_for(stopping.wait(), timeout=0.25)
             except asyncio.TimeoutError:
                 pass
-        await send(await loop.run_in_executor(None, lambda: tr.step(flush=True)))
+        await emit(await loop.run_in_executor(None, lambda: tr.step(flush=True)))
+        if pending:
+            await asyncio.wait(pending, timeout=10)
     finally:
         recv_task.cancel()
         await loop.run_in_executor(None, tr.close)
@@ -278,7 +351,7 @@ async def live(ws: WebSocket) -> None:
         wav.unlink(missing_ok=True)
         await send([{"type": "saved", "id": None}])
         return
-    mid = db.create_meeting(title, str(wav), num_speakers)
+    mid = db.create_meeting(title, str(wav), num_speakers, language, translate_to)
     processor.submit(mid)
     await send([{"type": "saved", "id": mid}])
     try:

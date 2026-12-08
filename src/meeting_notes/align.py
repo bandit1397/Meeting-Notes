@@ -15,6 +15,7 @@ class Utterance:
     end: float
     speaker: str
     text: str
+    language: str | None = None
 
 
 def speaker_at(start: float, end: float, turns: list[SpeakerTurn]) -> str:
@@ -42,13 +43,13 @@ def assign_speakers(
         current: Utterance | None = None
         for w in units:
             spk = speaker_at(w.start, w.end, turns)
-            if current and current.speaker == spk:
+            if current and current.speaker == spk and current.language == seg.language:
                 current.end = w.end
                 current.text += w.text
             else:
                 if current:
                     out.append(current)
-                current = Utterance(w.start, w.end, spk, w.text)
+                current = Utterance(w.start, w.end, spk, w.text, seg.language)
         if current:
             out.append(current)
 
@@ -57,7 +58,12 @@ def assign_speakers(
         u.text = u.text.strip()
         if not u.text:
             continue
-        if merged and merged[-1].speaker == u.speaker and u.start - merged[-1].end <= merge_gap:
+        if (
+            merged
+            and merged[-1].speaker == u.speaker
+            and merged[-1].language == u.language
+            and u.start - merged[-1].end <= merge_gap
+        ):
             merged[-1].end = u.end
             merged[-1].text = f"{merged[-1].text} {u.text}"
         else:
