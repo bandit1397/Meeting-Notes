@@ -15,20 +15,20 @@
 
 ## 1단계 — 파일 → 화자별 녹취록
 
-- [ ] Silero VAD 적용
-- [ ] faster-whisper 정밀 인식 (단어 타임스탬프)
-- [ ] pyannote 화자 분리 + 단어-화자 정렬
-- [ ] SQLite 저장, CLI로 실행
+- [x] Silero VAD 적용 (faster-whisper 내장)
+- [x] faster-whisper 정밀 인식 (단어 타임스탬프)
+- [x] 화자 분리 + 단어-화자 정렬 (sherpa-onnx: pyannote segmentation 3.0 ONNX, torch·토큰 불필요)
+- [x] SQLite 저장, 웹 UI로 실행
 
 **통과 기준**: 1시간 회의 처리 시간 측정, CER·DER 기록
 
 ## 2단계 — AI 회의록
 
-- [ ] Ollama 요약 (회의 주제, 결정 사항, 할 일, 담당자)
+- [x] Ollama 요약 (회의 주제, 결정 사항, 할 일, 담당자) — Ollama 설치 시
 - [ ] 회의록 템플릿
-- [ ] 화자 이름 지정
-- [ ] 내보내기 (Markdown / DOCX / PDF)
-- [ ] 웹 UI (업로드, 회의 목록, 녹취록 보기·수정)
+- [x] 화자 이름 지정
+- [ ] 내보내기 (Markdown ✓ / DOCX / PDF)
+- [x] 웹 UI (녹음, 업로드, 회의 목록, 녹취록 보기·수정, 클릭 재생)
 
 **통과 기준**: 템플릿대로 회의록 생성, 상용 서비스와 품질 비교
 

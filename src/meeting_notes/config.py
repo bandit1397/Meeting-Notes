@@ -14,17 +14,28 @@ def _env(name: str, default: str) -> str:
 @dataclass(frozen=True)
 class Settings:
     data_dir: Path = field(default_factory=lambda: Path(_env("DATA_DIR", "data")))
+    models_dir: Path = field(default_factory=lambda: Path(_env("MODELS_DIR", r"D:\models")))
     language: str = field(default_factory=lambda: _env("LANGUAGE", "ko"))
     device: str = field(default_factory=lambda: _env("DEVICE", "auto"))  # auto | cuda | cpu
 
     # Pass 1 (live): fast, lower accuracy
     live_stt_model: str = field(default_factory=lambda: _env("LIVE_STT_MODEL", "small"))
-    # Pass 2 (after meeting): accuracy first
-    final_stt_model: str = field(default_factory=lambda: _env("FINAL_STT_MODEL", "large-v3"))
+    # Pass 2 (after meeting): accuracy first. large-v3-turbo won the first benchmark (docs/BENCHMARKS.md)
+    final_stt_model: str = field(default_factory=lambda: _env("FINAL_STT_MODEL", "large-v3-turbo"))
 
-    diarization_model: str = field(
-        default_factory=lambda: _env("DIARIZATION_MODEL", "pyannote/speaker-diarization-community-1")
+    # Speaker diarization (sherpa-onnx: pyannote segmentation + speaker embedding, ONNX, no torch)
+    diar_segmentation_model: str = field(
+        default_factory=lambda: _env(
+            "DIAR_SEGMENTATION", "diarization/sherpa-onnx-pyannote-segmentation-3-0/model.onnx"
+        )
     )
+    diar_embedding_model: str = field(
+        default_factory=lambda: _env(
+            "DIAR_EMBEDDING", "diarization/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"
+        )
+    )
+    diar_threshold: float = field(default_factory=lambda: float(_env("DIAR_THRESHOLD", "0.5")))
+
     translation_model: str = field(
         default_factory=lambda: _env("TRANSLATION_MODEL", "facebook/nllb-200-distilled-600M")
     )
@@ -35,6 +46,10 @@ class Settings:
     glossary_path: Path | None = field(
         default_factory=lambda: Path(p) if (p := _env("GLOSSARY", "")) else None
     )
+
+    def model_path(self, rel: str) -> Path:
+        p = Path(rel)
+        return p if p.is_absolute() else self.models_dir / p
 
 
 def get_settings() -> Settings:

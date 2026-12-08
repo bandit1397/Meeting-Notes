@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>회의록</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <h1>AI 회의록</h1>
+  <span id="sys" class="muted"></span>
+</header>
+
+<main>
+  <aside>
+    <section class="card">
+      <h2>새 회의</h2>
+      <label>제목 <input id="title" placeholder="예: 주간 업무 회의"></label>
+      <label>참석자 수
+        <select id="speakers">
+          <option value="0">자동 감지</option>
+          <option value="1">1명 (화자 분리 안 함)</option>
+          <option>2</option><option>3</option><option>4</option><option>5</option><option>6</option>
+        </select>
+      </label>
+      <div class="row">
+        <button id="rec" class="primary">● 녹음 시작</button>
+        <span id="rectime" class="muted"></span>
+      </div>
+      <div class="or">또는</div>
+      <label class="file">녹음 파일 올리기
+        <input id="file" type="file" accept="audio/*,video/*">
+      </label>
+      <p id="upmsg" class="muted"></p>
+    </section>
+
+    <section>
+      <h2>회의 목록</h2>
+      <ul id="list"></ul>
+    </section>
+  </aside>
+
+  <section id="detail" class="card">
+    <p class="muted">왼쪽에서 회의를 선택하거나 새 회의를 녹음·업로드하세요.</p>
+  </section>
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

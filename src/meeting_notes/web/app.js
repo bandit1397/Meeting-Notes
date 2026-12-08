@@ -1,0 +1,248 @@
+"use strict";
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const ts = (sec) => {
+  sec = Math.floor(sec || 0);
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return (h ? h + ":" : "") + String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
+};
+const STATUS = { queued: "대기", transcribing: "음성 인식 중", diarizing: "화자 분리 중", done: "완료", error: "오류" };
+
+let current = null;   // selected meeting id
+let pollTimer = null;
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, opts);
+  if (!r.ok) {
+    let msg = r.statusText;
+    try { msg = (await r.json()).detail || msg; } catch {}
+    throw new Error(msg);
+  }
+  return r.json();
+}
+const patch = (path, body) => api(path, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+// ---------- system status ----------
+async function loadStatus() {
+  try {
+    const s = await api("/api/status");
+    $("#sys").textContent = `인식 모델: ${s.stt_model} · 화자 분리: ${s.diarization ? "사용" : "모델 없음"} · 요약(Ollama): ${s.ollama ? s.llm_model : "미설치"}`;
+    window.ollamaReady = s.ollama;
+  } catch { $("#sys").textContent = "서버 연결 실패"; }
+}
+
+// ---------- list ----------
+async function loadList() {
+  const items = await api("/api/meetings");
+  $("#list").innerHTML = items.map((m) => `
+    <li data-id="${m.id}" class="${m.id === current ? "active" : ""}">
+      <div class="t">${esc(m.title)}<span class="badge ${m.status}">${STATUS[m.status] || m.status}${m.status === "transcribing" || m.status === "diarizing" ? " " + Math.round(m.progress * 100) + "%" : ""}</span></div>
+      <div class="muted">${esc(m.created_at.replace("T", " "))}${m.duration_s ? " · " + ts(m.duration_s) : ""}</div>
+    </li>`).join("") || `<li class="muted">아직 회의가 없습니다</li>`;
+  return items;
+}
+$("#list").addEventListener("click", (e) => {
+  const li = e.target.closest("li[data-id]");
+  if (li) select(Number(li.dataset.id));
+});
+
+// ---------- detail ----------
+async function select(id) {
+  current = id;
+  await render(true);
+  loadList();
+}
+
+function speakerColor(label, labels) {
+  return `var(--s${labels.indexOf(label) % 6})`;
+}
+
+function mdToHtml(md) {
+  // minimal Markdown: headings, bullets, checkboxes, bold
+  const lines = esc(md).split("\n");
+  let html = "", inList = false;
+  for (const raw of lines) {
+    const line = raw.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+    const li = line.match(/^\s*[-*]\s+(\[[ x]\]\s*)?(.*)$/);
+    if (li) {
+      if (!inList) { html += "<ul>"; inList = true; }
+      html += `<li>${li[1] ? (li[1].includes("x") ? "☑ " : "☐ ") : ""}${li[2]}</li>`;
+      continue;
+    }
+    if (inList) { html += "</ul>"; inList = false; }
+    const h = line.match(/^(#{1,4})\s+(.*)$/);
+    if (h) html += `<h3>${h[2]}</h3>`;
+    else if (line.trim()) html += `<p>${line}</p>`;
+  }
+  return html + (inList ? "</ul>" : "");
+}
+
+async function render(full) {
+  if (current == null) return;
+  let m;
+  try { m = await api(`/api/meetings/${current}`); }
+  catch { $("#detail").innerHTML = `<p class="muted">회의를 불러올 수 없습니다.</p>`; return; }
+  const busy = m.status !== "done" && m.status !== "error";
+  const det = $("#detail");
+
+  if (busy) {
+    det.dataset.id = "";
+    det.innerHTML = `
+      <div class="dtitle">${esc(m.title)}</div>
+      <p>${STATUS[m.status]}… ${Math.round(m.progress * 100)}%</p>
+      <div class="progress"><div style="width:${m.progress * 100}%"></div></div>
+      <p class="muted">처음 실행 시 모델을 불러오느라 시간이 더 걸립니다. 1분 녹음 기준 약 15~30초.</p>`;
+    schedulePoll();
+    return;
+  }
+  if (m.status === "error") {
+    det.dataset.id = "";
+    det.innerHTML = `<div class="dtitle">${esc(m.title)}</div><p class="badge error">오류</p><pre class="muted">${esc(m.error)}</pre>
+      <button class="danger" id="del">삭제</button>`;
+    $("#del").onclick = () => del(m.id);
+    return;
+  }
+  if (m.summarizing) schedulePoll();
+  // Keep audio element (and playback position) when only the summary changed
+  if (!full && det.dataset.id == m.id) { renderSummary(m); return; }
+
+  const labels = Object.keys(m.speakers).sort();
+  det.dataset.id = m.id;
+  det.innerHTML = `
+    <input class="dtitle" id="dtitle" value="${esc(m.title)}">
+    <div class="muted">${esc(m.created_at.replace("T", " "))} · ${ts(m.duration_s)} · ${esc(m.stt_model || "")}</div>
+    <audio id="player" controls preload="metadata" src="/api/meetings/${m.id}/audio"></audio>
+    <div class="toolbar">
+      <button id="sum" class="primary">AI 요약</button>
+      <a href="/api/meetings/${m.id}/export.md"><button>Markdown 내보내기</button></a>
+      <button id="del" class="danger">삭제</button>
+    </div>
+    <div id="summary"></div>
+    <h2>참석자 <span class="muted">(이름을 바꾸면 전체에 반영)</span></h2>
+    <div class="speakers">${labels.map((l) =>
+      `<input data-label="${esc(l)}" value="${esc(m.speakers[l])}" style="border-left-color:${speakerColor(l, labels)}">`).join("")}</div>
+    <h2>녹취록 <span class="muted">(문장을 클릭해 수정, 시간을 클릭해 재생)</span></h2>
+    <div id="segs">${m.segments.map((s) => `
+      <div class="seg" data-start="${s.start_s}" data-end="${s.end_s}">
+        <div class="ts">${ts(s.start_s)}</div>
+        <div>
+          <div class="who" data-label="${esc(s.speaker)}" style="color:${speakerColor(s.speaker, labels)}">${esc(m.speakers[s.speaker] || s.speaker)}</div>
+          <div class="txt" contenteditable="true" data-id="${s.id}">${esc(s.text)}</div>
+        </div>
+      </div>`).join("") || `<p class="muted">인식된 발화가 없습니다.</p>`}</div>`;
+
+  renderSummary(m);
+  const player = $("#player");
+  $("#dtitle").onchange = async (e) => { await patch(`/api/meetings/${m.id}`, { title: e.target.value }); loadList(); };
+  $("#del").onclick = () => del(m.id);
+  $("#sum").onclick = summarize;
+  det.querySelectorAll(".speakers input").forEach((inp) => inp.onchange = async () => {
+    await patch(`/api/meetings/${m.id}/speakers/${encodeURIComponent(inp.dataset.label)}`, { name: inp.value });
+    det.querySelectorAll(`.who[data-label="${CSS.escape(inp.dataset.label)}"]`).forEach((w) => w.textContent = inp.value);
+  });
+  det.querySelectorAll(".seg .ts").forEach((el) => el.onclick = () => {
+    player.currentTime = Number(el.parentElement.dataset.start); player.play();
+  });
+  det.querySelectorAll(".seg .txt").forEach((el) => {
+    el.dataset.orig = el.textContent;
+    el.onblur = async () => {
+      if (el.textContent === el.dataset.orig) return;
+      await patch(`/api/meetings/${m.id}/segments/${el.dataset.id}`, { text: el.textContent.trim() });
+      el.dataset.orig = el.textContent;
+    };
+  });
+  const segEls = [...det.querySelectorAll(".seg")];
+  player.ontimeupdate = () => {
+    const t = player.currentTime;
+    segEls.forEach((s) => s.classList.toggle("playing", t >= s.dataset.start && t < s.dataset.end));
+  };
+}
+
+function renderSummary(m) {
+  const box = $("#summary"), btn = $("#sum");
+  if (!box) return;
+  if (m.summarizing) { box.innerHTML = `<div class="summary"><p>AI 요약 작성 중… (CPU에서는 몇 분 걸릴 수 있습니다)</p></div>`; btn.disabled = true; return; }
+  btn.disabled = false;
+  btn.textContent = m.summary_md ? "AI 요약 다시 만들기" : "AI 요약";
+  box.innerHTML = m.summary_md ? `<div class="summary">${mdToHtml(m.summary_md)}</div>` : "";
+}
+
+async function summarize() {
+  if (!window.ollamaReady) {
+    alertBox("요약 기능을 쓰려면 Ollama를 설치하고 모델을 받아야 합니다. (README 참고)");
+    return;
+  }
+  try { await api(`/api/meetings/${current}/summary`, { method: "POST" }); render(false); }
+  catch (e) { alertBox(e.message); }
+}
+
+function alertBox(msg) {
+  const box = $("#summary");
+  if (box) box.innerHTML = `<div class="summary"><p>${esc(msg)}</p></div>`;
+}
+
+async function del(id) {
+  if (!confirm("이 회의와 녹음 파일을 삭제할까요?")) return;
+  await api(`/api/meetings/${id}`, { method: "DELETE" });
+  current = null;
+  $("#detail").innerHTML = `<p class="muted">삭제했습니다.</p>`;
+  loadList();
+}
+
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(async () => { await loadList(); await render(false); }, 1500);
+}
+
+// ---------- upload ----------
+async function upload(blob, filename) {
+  const fd = new FormData();
+  fd.append("file", blob, filename);
+  fd.append("title", $("#title").value);
+  fd.append("num_speakers", $("#speakers").value);
+  $("#upmsg").textContent = "업로드 중…";
+  try {
+    const { id } = await api("/api/meetings", { method: "POST", body: fd });
+    $("#upmsg").textContent = "";
+    $("#title").value = "";
+    await select(id);
+  } catch (e) { $("#upmsg").textContent = "업로드 실패: " + e.message; }
+}
+$("#file").onchange = (e) => {
+  const f = e.target.files[0];
+  if (f) upload(f, f.name);
+  e.target.value = "";
+};
+
+// ---------- browser recording ----------
+let recorder = null, recStart = 0, recTick = null;
+$("#rec").onclick = async () => {
+  if (recorder) { recorder.stop(); return; }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    $("#upmsg").textContent = "이 브라우저/주소에서는 녹음을 쓸 수 없습니다 (휴대폰은 HTTPS 필요).";
+    return;
+  }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } }); }
+  catch (e) { $("#upmsg").textContent = "마이크 사용 권한이 필요합니다: " + e.message; return; }
+  const chunks = [];
+  recorder = new MediaRecorder(stream);
+  recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  recorder.onstop = () => {
+    stream.getTracks().forEach((t) => t.stop());
+    clearInterval(recTick);
+    $("#rec").textContent = "● 녹음 시작"; $("#rec").className = "primary"; $("#rectime").textContent = "";
+    const type = recorder.mimeType || "audio/webm";
+    recorder = null;
+    const ext = type.includes("mp4") ? "m4a" : type.includes("ogg") ? "ogg" : "webm";
+    upload(new Blob(chunks, { type }), `녹음_${new Date().toLocaleString("sv").replace(/[: ]/g, "-")}.${ext}`);
+  };
+  recorder.start(1000);
+  recStart = Date.now();
+  $("#rec").textContent = "■ 녹음 종료"; $("#rec").className = "recording";
+  recTick = setInterval(() => $("#rectime").textContent = ts((Date.now() - recStart) / 1000), 500);
+};
+
+loadStatus();
+loadList();

@@ -4,13 +4,21 @@ version = "0.0.1"
 description = "Local AI meeting notes: STT, speaker diarization, translation, summarization"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
-dependencies = []
-
-[project.optional-dependencies]
-stt = [
+dependencies = [
     "faster-whisper>=1.1",
     "av>=11,<15",  # faster-whisper passes metadata_errors, removed in PyAV 15
+    "sherpa-onnx>=1.10",
+    "numpy",
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+    "python-multipart>=0.0.9",
 ]
+
+[project.scripts]
+meeting-notes = "meeting_notes.__main__:main"
+
+[project.optional-dependencies]
+stt = []  # kept for compatibility: STT is now a core dependency
 cuda = [
     "nvidia-cublas-cu12; sys_platform == 'win32'",
     "nvidia-cudnn-cu12==9.*; sys_platform == 'win32'",

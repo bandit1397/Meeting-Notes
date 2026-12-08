@@ -3,7 +3,31 @@
 외부 서버·유료 API 없이 **내 PC에서** 동작하는 AI 회의록 프로그램.
 음성 인식(STT), 화자 분리, 번역, AI 요약을 오픈소스 모델로 구성한다.
 
-> 현재 상태: **0단계 (기반·측정)** — 프로젝트 뼈대와 성능 측정 도구만 있음.
+> 현재 상태: **MVP** — 녹음/업로드 → 음성 인식 → 화자 분리 → 녹취록 편집 → (선택) AI 요약 → Markdown 내보내기.
+> 실시간 자막·번역은 아직 없음 ([로드맵](docs/ROADMAP.md) 3·4단계).
+
+## 실행
+
+`run.bat` 더블클릭 → 브라우저에서 http://localhost:8000 이 열린다. (처음 실행 시 자동 설치)
+
+| 기능 | 사용법 |
+|---|---|
+| 녹음 | "녹음 시작" → 회의 → "녹음 종료" 하면 자동 분석 |
+| 파일 업로드 | m4a·mp3·wav·mp4 등 |
+| 참석자 수 | 알면 지정하는 편이 화자 분리가 정확함 |
+| 화자 이름 | 참석자 칸에서 "화자 1" → 실제 이름 |
+| 녹취록 수정 | 문장을 클릭해 바로 수정, 시간을 클릭하면 그 위치부터 재생 |
+| AI 요약 | [Ollama](https://ollama.com) 설치 후 `ollama pull qwen3:4b` |
+| 휴대폰 | `run.bat --host 0.0.0.0` 후 Tailscale 주소로 접속 (휴대폰 녹음은 HTTPS 필요: `tailscale serve`) |
+
+모델 위치: 음성 인식 모델은 `HF_HOME`(기본 `D:\huggingface`), 화자 분리 모델은 `MN_MODELS_DIR`(기본 `D:\models`).
+화자 분리 모델 받기:
+
+```bash
+mkdir -p /d/models/diarization && cd /d/models/diarization
+curl -L https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2 | tar xj
+curl -LO https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx
+```
 
 ## 핵심 설계
 
@@ -22,8 +46,7 @@ Python **3.11 또는 3.12** 사용 (3.13+는 PyTorch/CTranslate2 호환 문제 �
 # uv 설치 (권장)
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 
-uv sync                      # 기본 의존성
-uv sync --extra stt          # faster-whisper 포함 (벤치마크용)
+uv sync --extra cuda         # NVIDIA GPU 사용 시
 uv run pytest                # 테스트
 ```
 
@@ -32,7 +55,7 @@ uv 없이:
 ```powershell
 py -3.12 -m venv .venv
 .venv\Scripts\activate
-pip install -e ".[dev,stt]"
+pip install -e ".[dev,cuda]"
 pytest
 ```
 
@@ -49,9 +72,14 @@ uv run python -m bench.stt_bench --models small large-v3-turbo --device auto
 
 ```
 src/meeting_notes/
-  config.py          # 설정 (모델 이름, 장치 등)
-  engines/base.py    # STT / Diarizer / Translator / Summarizer 인터페이스
+  server.py          # FastAPI 웹 서버 / API
+  pipeline.py        # 회의 후 처리: 음성 인식 → 화자 분리 → 정렬 → 저장
+  align.py           # 단어 단위 화자 배정
+  db.py              # SQLite
+  config.py          # 설정 (MN_* 환경변수)
+  engines/           # base(인터페이스), whisper_stt, sherpa_diarizer, ollama_summarizer
   eval/metrics.py    # CER 등 평가 지표
+  web/               # 화면 (HTML/JS/CSS)
 bench/               # 성능 측정 스크립트, 테스트 음성(커밋 제외)
 docs/                # 설계 문서, 로드맵, ADR
 tests/
