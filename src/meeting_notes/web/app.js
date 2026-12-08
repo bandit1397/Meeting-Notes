@@ -24,6 +24,21 @@ function langOptions(langs, selected) {
 }
 window.languages = [];
 
+// translation targets: one-way language, or two-way "ko<>xx" pair
+function targetName(t) {
+  if (!t) return "";
+  if (t.includes("<>")) { const [a, b] = t.split("<>"); return `${langName(a)}↔${langName(b)}`; }
+  return langName(t);
+}
+function targetOptions(langs, selected) {
+  const others = LANG_ORDER.filter((c) => c !== "ko" && langs.includes(c));
+  const pairs = others.map((c) => `ko<>${c}`);
+  if (selected?.includes("<>") && !pairs.includes(selected)) pairs.push(selected);
+  return `<optgroup label="양방향 통역">${pairs.map((p) => `<option value="${p}" ${p === selected ? "selected" : ""}>${esc(targetName(p))}</option>`).join("")}</optgroup>
+    <optgroup label="한 방향 번역">${langOptions(langs, selected)}</optgroup>`;
+}
+
+
 let current = null;   // selected meeting id
 let pollTimer = null;
 
@@ -45,7 +60,7 @@ async function loadStatus() {
     $("#sys").textContent = `자막: ${s.live_model} · 최종: ${s.stt_model} · 화자 분리: ${s.diarization ? "사용" : "모델 없음"} · 요약(Ollama): ${s.ollama ? s.llm_model : "미설치"}`;
     window.ollamaReady = s.ollama;
     window.languages = s.languages || [];
-    $("#translate").insertAdjacentHTML("beforeend", langOptions(window.languages));
+    $("#translate").insertAdjacentHTML("beforeend", targetOptions(window.languages));
   } catch { $("#sys").textContent = "서버 연결 실패"; }
 }
 
@@ -136,9 +151,9 @@ async function render(full) {
     <audio id="player" controls preload="metadata" src="/api/meetings/${m.id}/audio"></audio>
     <div class="toolbar">
       <button id="sum" class="primary">AI 요약</button>
-      <select id="trlang">${langOptions(window.languages, trLang)}</select>
+      <select id="trlang">${targetOptions(window.languages, trLang)}</select>
       <button id="trbtn" ${m.translating ? "disabled" : ""}>${m.translating ? "번역 중…" : "번역"}</button>
-      <a id="export" href="/api/meetings/${m.id}/export.md?lang=${trLang}"><button>Markdown 내보내기</button></a>
+      <a id="export" href="/api/meetings/${m.id}/export.md?lang=${encodeURIComponent(trLang)}"><button>Markdown 내보내기</button></a>
       <button id="del" class="danger">삭제</button>
     </div>
     <div id="summary"></div>
@@ -331,7 +346,10 @@ async function startLive() {
     else if (ev.type === "final") addCaption(ev);
     else if (ev.type === "translation") {
       const seg = [...document.querySelectorAll("#captions .seg")].find((d) => Number(d.dataset.start) === ev.start);
-      if (seg) { seg.lastElementChild.insertAdjacentHTML("beforeend", `<div class="tr">${esc(ev.text)}</div>`); seg.scrollIntoView({ block: "end" }); }
+      if (seg) {
+        seg.lastElementChild.insertAdjacentHTML("beforeend", `<div class="tr">${esc(ev.text)}</div>`);
+        seg.scrollIntoView({ block: "end" });
+      }
     }
     else if (ev.type === "error") { if (st) st.textContent = ev.text; stopAudio(); }
     else if (ev.type === "saved") {

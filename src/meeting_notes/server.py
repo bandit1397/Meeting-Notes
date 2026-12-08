@@ -19,7 +19,7 @@ from pydantic import BaseModel
 
 from .config import get_settings
 from .db import DB
-from .engines.nllb_translator import NLLB_CODES, NllbTranslator, guess_lang
+from .engines.nllb_translator import NLLB_CODES, NllbTranslator, guess_lang, is_valid_target, target_for
 from .engines.ollama_summarizer import OllamaSummarizer, OllamaUnavailable
 from .live import LiveModel, LiveTranscriber
 from .pipeline import Processor, fmt_ts, transcript_text
@@ -81,6 +81,8 @@ def _lang_param(value: str, allow_auto: bool = False) -> str | None:
     if not value:
         return None
     if value == "auto" and allow_auto:
+        return value
+    if not allow_auto and is_valid_target(value):  # translation target: language or "ko<>en" pair
         return value
     if value not in NLLB_CODES:
         raise HTTPException(400, f"지원하지 않는 언어: {value}")
@@ -314,14 +316,15 @@ async def live(ws: WebSocket) -> None:
 
     async def translate_final(ev: dict) -> None:
         src = guess_lang(ev["text"], ev.get("lang") or stt_lang) or stt_lang or "ko"
-        if not translate_to or src == translate_to or src not in NLLB_CODES:
+        target = target_for(src, translate_to) if translate_to else None
+        if not target or src not in NLLB_CODES:
             return
         try:
-            text = (await loop.run_in_executor(None, translator.translate, [ev["text"]], src, translate_to))[0]
+            text = (await loop.run_in_executor(None, translator.translate, [ev["text"]], src, target))[0]
         except Exception as e:
             log.warning("live translation failed: %s", e)
             return
-        await send([{"type": "translation", "start": ev["start"], "lang": translate_to, "text": text}])
+        await send([{"type": "translation", "start": ev["start"], "lang": target, "text": text}])
 
     async def emit(events: list[dict]) -> None:
         await send(events)

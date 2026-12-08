@@ -41,7 +41,7 @@
 | `Diarizer` | pyannote community-1 | NVIDIA Streaming Sortformer (실시간, GPU) |
 | `Translator` | NLLB-200 distilled 600M (CTranslate2 int8, CPU) | NLLB 1.3B (`MN_TRANSLATION_MODEL`), LLM 번역 |
 | `Summarizer` | Ollama + Qwen3 (4B / 8B) | 사용자 선택 시 외부 LLM |
-| `TTSEngine` | Piper | — |
+| `TTSEngine` | (사용 안 함 — 음성 출력 기능 제외) | — |
 
 ### 3. 실시간 인식 방식
 

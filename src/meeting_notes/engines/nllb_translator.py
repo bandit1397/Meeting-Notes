@@ -46,6 +46,22 @@ def guess_lang(text: str, default: str | None = None) -> str | None:
     return default
 
 
+def target_for(source: str | None, translate_to: str) -> str | None:
+    """Resolve the target language. translate_to is a language ("en") or a two-way pair
+    ("ko<>en": Korean speech → English, any other language → Korean). None = no translation."""
+    if "<>" in translate_to:
+        home, other = translate_to.split("<>", 1)
+        target = other if source == home else home
+    else:
+        target = translate_to
+    return None if not target or target == source else target
+
+
+def is_valid_target(translate_to: str) -> bool:
+    parts = translate_to.split("<>") if "<>" in translate_to else [translate_to]
+    return len(parts) in (1, 2) and all(p in NLLB_CODES for p in parts) and len(set(parts)) == len(parts)
+
+
 _SENTENCE_END = re.compile(r"(?<=[.!?。！？])\s+|(?<=[。！？])")
 _NO_SPACE_LANGS = {"ja", "zh", "th", "lo", "km", "my"}
 

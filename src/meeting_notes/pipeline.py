@@ -15,7 +15,7 @@ from .align import assign_speakers
 from .audio import load_audio
 from .config import Settings
 from .db import DB
-from .engines.nllb_translator import NllbTranslator, guess_lang
+from .engines.nllb_translator import NllbTranslator, guess_lang, target_for
 
 log = logging.getLogger(__name__)
 
@@ -142,14 +142,17 @@ class Processor:
         if m["translate_to"]:
             self.submit_translation(mid, m["translate_to"])
 
-    def translate_meeting(self, mid: int, target: str) -> None:
-        """Translate every segment not already in the target language."""
-        self.db.update_meeting(mid, translate_to=target)
-        groups: dict[str, list[dict]] = {}
+    def translate_meeting(self, mid: int, translate_to: str) -> None:
+        """Translate every segment not already in the target language. A two-way pair
+        ("ko<>en") translates each segment into the other language; results are stored
+        under the translate_to key."""
+        self.db.update_meeting(mid, translate_to=translate_to)
+        groups: dict[tuple[str, str], list[dict]] = {}
         for seg in self.db.segments(mid):
             src = seg["language"] or guess_lang(seg["text"], self.s.language) or self.s.language
-            if src != target:
-                groups.setdefault(src, []).append(seg)
-        for src, segs in groups.items():
+            target = target_for(src, translate_to)
+            if target:
+                groups.setdefault((src, target), []).append(seg)
+        for (src, target), segs in groups.items():
             texts = self.translator.translate([s["text"] for s in segs], src, target)
-            self.db.save_translations(target, [(s["id"], t) for s, t in zip(segs, texts)])
+            self.db.save_translations(translate_to, [(s["id"], t) for s, t in zip(segs, texts)])

@@ -63,3 +63,15 @@ def test_assign_keeps_languages_apart():
     ]
     out = assign_speakers(Transcript(segs), [SpeakerTurn(0, 10, "A")])
     assert [(u.text, u.language) for u in out] == [("Hello", "en"), ("안녕하세요", "ko")]
+
+
+def test_translation_targets():
+    from meeting_notes.engines.nllb_translator import is_valid_target, target_for
+
+    assert target_for("ko", "en") == "en"
+    assert target_for("en", "en") is None
+    assert target_for("ko", "ko<>en") == "en"
+    assert target_for("en", "ko<>en") == "ko"
+    assert target_for("vi", "ko<>en") == "ko"
+    assert is_valid_target("ko<>vi") and is_valid_target("en")
+    assert not is_valid_target("ko<>ko") and not is_valid_target("xx") and not is_valid_target("ko<>")
