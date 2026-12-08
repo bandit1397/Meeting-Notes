@@ -52,16 +52,18 @@ class FasterWhisperSTT:
         prompt: str | None = None,
         word_timestamps: bool = True,
         on_progress: Callable[[float], None] | None = None,
+        beam_size: int = 5,
+        vad_filter: bool = True,
     ) -> Transcript:
         src = str(audio) if isinstance(audio, Path) else np.asarray(audio, dtype=np.float32)
         segments, info = self._model.transcribe(
             src,
             language=language,
-            vad_filter=True,
+            vad_filter=vad_filter,
             condition_on_previous_text=False,
             initial_prompt=prompt,
             word_timestamps=word_timestamps,
-            beam_size=5,
+            beam_size=beam_size,
         )
         out: list[TranscriptSegment] = []
         for s in segments:  # generator: decoding happens while iterating

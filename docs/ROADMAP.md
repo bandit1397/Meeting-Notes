@@ -34,13 +34,13 @@
 
 ## 3단계 — 실시간 자막
 
-- [ ] FastAPI WebSocket 오디오 수신
-- [ ] PWA 녹음 (휴대폰), WASAPI loopback (PC 시스템 소리)
-- [ ] 발화 단위 실시간 자막
-- [ ] 회의 종료 시 자동 정밀 처리
+- [x] FastAPI WebSocket 오디오 수신 (16 kHz int16 PCM, AudioWorklet)
+- [ ] PWA 녹음 (휴대폰 — 브라우저 녹음은 동작, HTTPS 설정 필요), WASAPI loopback (PC 시스템 소리)
+- [x] 발화 단위 실시간 자막 (Silero VAD + small, 임시 자막 1초 간격)
+- [x] 회의 종료 시 자동 정밀 처리 (GPU 메모리: 처리 후 turbo 해제, 녹음 중에만 small 로드)
 - [ ] Tailscale HTTPS 접속
 
-**통과 기준**: 자막 지연 ≤ 3초
+**통과 기준**: 자막 지연 ≤ 3초 — 1차 측정(GTX 1050): 중앙값 약 1.3초, 긴 연속 발화 시 최대 5.6초 (임시 자막은 1초 간격 표시)
 
 ## 4단계 — 번역·통역
 

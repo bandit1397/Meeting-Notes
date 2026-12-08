@@ -27,7 +27,7 @@ const patch = (path, body) => api(path, { method: "PATCH", headers: { "Content-T
 async function loadStatus() {
   try {
     const s = await api("/api/status");
-    $("#sys").textContent = `인식 모델: ${s.stt_model} · 화자 분리: ${s.diarization ? "사용" : "모델 없음"} · 요약(Ollama): ${s.ollama ? s.llm_model : "미설치"}`;
+    $("#sys").textContent = `자막: ${s.live_model} · 최종: ${s.stt_model} · 화자 분리: ${s.diarization ? "사용" : "모델 없음"} · 요약(Ollama): ${s.ollama ? s.llm_model : "미설치"}`;
     window.ollamaReady = s.ollama;
   } catch { $("#sys").textContent = "서버 연결 실패"; }
 }
@@ -215,33 +215,130 @@ $("#file").onchange = (e) => {
   e.target.value = "";
 };
 
-// ---------- browser recording ----------
-let recorder = null, recStart = 0, recTick = null;
-$("#rec").onclick = async () => {
-  if (recorder) { recorder.stop(); return; }
-  if (!navigator.mediaDevices?.getUserMedia) {
+// ---------- live recording with captions ----------
+// Mic → AudioWorklet (16 kHz mono) → int16 PCM over WebSocket → server VAD + STT → captions.
+// When recording stops the server saves the audio and starts the accurate pass automatically.
+const WORKLET = `
+class PcmTap extends AudioWorkletProcessor {
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (ch) this.port.postMessage(ch.slice(0));
+    return true;
+  }
+}
+registerProcessor("pcm-tap", PcmTap);`;
+
+let live = null;   // { ws, ctx, stream, node, tick, start }
+
+function liveView() {
+  current = null;
+  const det = $("#detail");
+  det.dataset.id = "";
+  det.innerHTML = `
+    <div class="dtitle">● 실시간 자막 <span id="livetime" class="muted"></span></div>
+    <p id="livestatus" class="muted">연결 중…</p>
+    <div id="captions" class="captions"></div>
+    <div id="partial" class="partial"></div>`;
+}
+
+function addCaption(ev) {
+  const box = $("#captions");
+  if (!box) return;
+  const div = document.createElement("div");
+  div.className = "seg";
+  div.innerHTML = `<div class="ts">${ts(ev.start)}</div><div class="txt">${esc(ev.text)}</div>`;
+  box.appendChild(div);
+  div.scrollIntoView({ block: "end", behavior: "smooth" });
+}
+
+function setRecUi(on) {
+  $("#rec").textContent = on ? "■ 녹음 종료" : "● 녹음 시작";
+  $("#rec").className = on ? "recording" : "primary";
+  $("#rectime").textContent = "";
+}
+
+async function startLive() {
+  if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) {
     $("#upmsg").textContent = "이 브라우저/주소에서는 녹음을 쓸 수 없습니다 (휴대폰은 HTTPS 필요).";
     return;
   }
   let stream;
-  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } }); }
-  catch (e) { $("#upmsg").textContent = "마이크 사용 권한이 필요합니다: " + e.message; return; }
-  const chunks = [];
-  recorder = new MediaRecorder(stream);
-  recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-  recorder.onstop = () => {
-    stream.getTracks().forEach((t) => t.stop());
-    clearInterval(recTick);
-    $("#rec").textContent = "● 녹음 시작"; $("#rec").className = "primary"; $("#rectime").textContent = "";
-    const type = recorder.mimeType || "audio/webm";
-    recorder = null;
-    const ext = type.includes("mp4") ? "m4a" : type.includes("ogg") ? "ogg" : "webm";
-    upload(new Blob(chunks, { type }), `녹음_${new Date().toLocaleString("sv").replace(/[: ]/g, "-")}.${ext}`);
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true },
+    });
+  } catch (e) { $("#upmsg").textContent = "마이크 사용 권한이 필요합니다: " + e.message; return; }
+
+  liveView();
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/live`);
+  ws.binaryType = "arraybuffer";
+  live = { ws, stream, start: Date.now(), ready: false };
+  setRecUi(true);
+  live.tick = setInterval(() => {
+    const t = ts((Date.now() - live.start) / 1000);
+    $("#rectime").textContent = t;
+    const lt = $("#livetime"); if (lt) lt.textContent = t;
+  }, 500);
+
+  ws.onopen = () => ws.send(JSON.stringify({ type: "start", title: $("#title").value, num_speakers: Number($("#speakers").value) }));
+  ws.onmessage = async (msg) => {
+    const ev = JSON.parse(msg.data);
+    const st = $("#livestatus");
+    if (ev.type === "status" && st) st.textContent = ev.text;
+    else if (ev.type === "ready") {
+      if (st) st.textContent = `자막 모델: ${ev.model} (${ev.device === "cuda" ? "GPU" : "CPU"}) · 말을 잠시 멈추면 문장이 확정됩니다`;
+      await startAudio();
+    } else if (ev.type === "partial") { const p = $("#partial"); if (p) p.textContent = ev.text; }
+    else if (ev.type === "final") addCaption(ev);
+    else if (ev.type === "error") { if (st) st.textContent = ev.text; stopAudio(); }
+    else if (ev.type === "saved") {
+      $("#title").value = "";
+      if (ev.id) await select(ev.id); else { $("#detail").innerHTML = `<p class="muted">녹음이 너무 짧아 저장하지 않았습니다.</p>`; loadList(); }
+    }
   };
-  recorder.start(1000);
-  recStart = Date.now();
-  $("#rec").textContent = "■ 녹음 종료"; $("#rec").className = "recording";
-  recTick = setInterval(() => $("#rectime").textContent = ts((Date.now() - recStart) / 1000), 500);
+  ws.onclose = () => { stopAudio(); setRecUi(false); live = null; };
+  ws.onerror = () => { const st = $("#livestatus"); if (st) st.textContent = "서버 연결 오류"; };
+}
+
+async function startAudio() {
+  if (!live) return;
+  const ctx = new AudioContext({ sampleRate: 16000 });
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" })));
+  const src = ctx.createMediaStreamSource(live.stream);
+  const node = new AudioWorkletNode(ctx, "pcm-tap");
+  let pending = [], count = 0;
+  node.port.onmessage = (e) => {
+    pending.push(e.data); count += e.data.length;
+    if (count < 1600) return;               // send every ~100 ms
+    const pcm = new Int16Array(count);
+    let o = 0;
+    for (const f of pending) for (let i = 0; i < f.length; i++) {
+      const v = Math.max(-1, Math.min(1, f[i]));
+      pcm[o++] = v < 0 ? v * 0x8000 : v * 0x7fff;
+    }
+    pending = []; count = 0;
+    if (live?.ws.readyState === WebSocket.OPEN) live.ws.send(pcm.buffer);
+  };
+  src.connect(node);
+  Object.assign(live, { ctx, node, ready: true });
+}
+
+function stopAudio() {
+  if (!live) return;
+  clearInterval(live.tick);
+  live.stream?.getTracks().forEach((t) => t.stop());
+  live.node?.disconnect();
+  live.ctx?.close();
+  live.ctx = null; live.node = null;
+}
+
+$("#rec").onclick = () => {
+  if (!live) { startLive(); return; }
+  const st = $("#livestatus"); if (st) st.textContent = "저장하고 정밀 분석을 시작합니다…";
+  stopAudio();
+  if (live.ws.readyState === WebSocket.OPEN) live.ws.send(JSON.stringify({ type: "stop" }));
+  $("#rec").disabled = true;
+  setTimeout(() => ($("#rec").disabled = false), 1500);
 };
 
 loadStatus();

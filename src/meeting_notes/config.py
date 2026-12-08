@@ -20,6 +20,7 @@ class Settings:
 
     # Pass 1 (live): fast, lower accuracy
     live_stt_model: str = field(default_factory=lambda: _env("LIVE_STT_MODEL", "small"))
+    live_device: str = field(default_factory=lambda: _env("LIVE_DEVICE", "auto"))
     # Pass 2 (after meeting): accuracy first. large-v3-turbo won the first benchmark (docs/BENCHMARKS.md)
     final_stt_model: str = field(default_factory=lambda: _env("FINAL_STT_MODEL", "large-v3-turbo"))
 

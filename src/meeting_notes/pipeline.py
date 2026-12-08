@@ -5,6 +5,7 @@ Jobs run one at a time on a background worker thread; models are loaded once and
 
 from __future__ import annotations
 
+import gc
 import logging
 import queue
 import threading
@@ -84,6 +85,10 @@ class Processor:
             except Exception as e:
                 log.error("meeting %s failed: %s", mid, traceback.format_exc())
                 self.db.update_meeting(mid, status="error", error=str(e))
+            if self._jobs.empty():
+                # Free GPU memory for live captions (small GPUs can't hold both models)
+                self._stt = None
+                gc.collect()
 
     def process(self, mid: int) -> None:
         m = self.db.get_meeting(mid)
